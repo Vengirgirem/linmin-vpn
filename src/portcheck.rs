@@ -1,12 +1,16 @@
 //! TCP and UDP port probe for reaching a friend's game or service over the VPN.
 
-use std::io::ErrorKind;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
+use std::io::{self, ErrorKind};
+use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+use std::process::Command;
 use std::time::Duration;
 
-use crate::tr;
+use socket2::{Domain, Protocol, Socket, Type};
+
+use crate::{setup, tr};
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(2);
+const VPN_DEVICE: &str = "radminvpn0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PortState {
@@ -122,12 +126,64 @@ pub fn parse_port(text: &str) -> Result<u16, String> {
 }
 
 pub fn check(ip: Ipv4Addr, port: u16, udp: bool, timeout: Duration) -> CheckResult {
-    if udp { check_udp(ip, port, timeout) } else { check_tcp(ip, port, timeout) }
+    let socket = require_vpn_route(ip, port, udp).and_then(|()| {
+        probe_socket(udp, VPN_DEVICE).map_err(|err| format!("{VPN_DEVICE}: {err}"))
+    });
+    match socket {
+        Ok(socket) if udp => check_udp(socket.into(), ip, port, timeout),
+        Ok(socket) => check_tcp(socket, ip, port, timeout),
+        Err(error) => CheckResult {
+            ip,
+            port,
+            udp,
+            state: if udp { PortState::OpenOrFiltered } else { PortState::Filtered },
+            error: Some(error),
+        },
+    }
 }
 
-pub fn check_tcp(ip: Ipv4Addr, port: u16, timeout: Duration) -> CheckResult {
-    let addr = SocketAddr::new(IpAddr::V4(ip), port);
-    match TcpStream::connect_timeout(&addr, timeout) {
+fn require_vpn_route(ip: Ipv4Addr, port: u16, udp: bool) -> Result<(), String> {
+    let protocol = if udp { "udp" } else { "tcp" };
+    let output = match Command::new("ip")
+        .args(["-j", "-4", "route", "get", &ip.to_string(), "ipproto", protocol, "dport", &port.to_string()])
+        .output()
+    {
+        Ok(output) => output,
+        // The sandbox shares the host's network but may have no iproute2.
+        // Even here the socket must bind to the VPN device before it sends.
+        Err(err) if err.kind() == ErrorKind::NotFound && setup::in_flatpak() => return Ok(()),
+        Err(err) => return Err(format!("ip route get: {err}")),
+    };
+    if output.status.success() && routes_through_vpn(&output.stdout) {
+        return Ok(());
+    }
+    Err(tr!(
+        "No route to {ip} through {VPN_DEVICE}. Check that the VPN is connected.",
+        "Não há rota para {ip} por {VPN_DEVICE}. Verifique se a VPN está conectada.",
+        "No hay ruta a {ip} por {VPN_DEVICE}. Comprueba que la VPN esté conectada.",
+        "Нет маршрута к {ip} через {VPN_DEVICE}. Проверьте подключение к VPN.",
+        "Aucune route vers {ip} via {VPN_DEVICE}. Vérifiez la connexion au VPN.",
+        "Keine Route zu {ip} über {VPN_DEVICE}. Prüfe, ob das VPN verbunden ist."
+    ))
+}
+
+fn routes_through_vpn(output: &[u8]) -> bool {
+    serde_json::from_slice::<Vec<serde_json::Value>>(output).is_ok_and(|routes| {
+        matches!(&routes[..], [route] if route["dev"].as_str() == Some(VPN_DEVICE))
+    })
+}
+
+fn probe_socket(udp: bool, device: &str) -> io::Result<Socket> {
+    let (kind, protocol) = if udp { (Type::DGRAM, Protocol::UDP) } else { (Type::STREAM, Protocol::TCP) };
+    let socket = Socket::new(Domain::IPV4, kind, Some(protocol))?;
+    // Keep the probe on this interface if the route changes after the lookup.
+    socket.bind_device(Some(device.as_bytes()))?;
+    Ok(socket)
+}
+
+fn check_tcp(socket: Socket, ip: Ipv4Addr, port: u16, timeout: Duration) -> CheckResult {
+    let addr = SocketAddrV4::new(ip, port).into();
+    match socket.connect_timeout(&addr, timeout) {
         Ok(_) => CheckResult { ip, port, udp: false, state: PortState::Open, error: None },
         Err(err) if err.kind() == ErrorKind::ConnectionRefused => {
             CheckResult { ip, port, udp: false, state: PortState::Closed, error: None }
@@ -145,20 +201,8 @@ pub fn check_tcp(ip: Ipv4Addr, port: u16, timeout: Duration) -> CheckResult {
     }
 }
 
-pub fn check_udp(ip: Ipv4Addr, port: u16, timeout: Duration) -> CheckResult {
-    let socket = match UdpSocket::bind("0.0.0.0:0") {
-        Ok(s) => s,
-        Err(err) => {
-            return CheckResult {
-                ip,
-                port,
-                udp: true,
-                state: PortState::OpenOrFiltered,
-                error: Some(err.to_string()),
-            };
-        }
-    };
-    let addr = SocketAddr::new(IpAddr::V4(ip), port);
+fn check_udp(socket: UdpSocket, ip: Ipv4Addr, port: u16, timeout: Duration) -> CheckResult {
+    let addr = SocketAddrV4::new(ip, port);
     if let Err(err) = socket.connect(addr) {
         return CheckResult {
             ip,
@@ -210,6 +254,21 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
+    fn route_lookup_requires_a_single_vpn_device() {
+        assert!(routes_through_vpn(br#"[{"dev":"radminvpn0"}]"#));
+        for invalid in [
+            &br#"[{"dev":"eth0"}]"#[..],
+            br#"[{"dev":"radminvpn01"}]"#,
+            br#"[{"dev":"radminvpn0"},{"dev":"eth0"}]"#,
+            br#"[{"dst":"26.0.0.2"}]"#,
+            b"[]",
+            b"invalid JSON",
+        ] {
+            assert!(!routes_through_vpn(invalid));
+        }
+    }
+
+    #[test]
     fn tcp_detects_open_and_closed_ports() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let open_port = listener.local_addr().unwrap().port();
@@ -217,11 +276,11 @@ mod tests {
         let closed_port = closed_listener.local_addr().unwrap().port();
         drop(closed_listener);
 
-        let open = check_tcp(Ipv4Addr::LOCALHOST, open_port, Duration::from_millis(500));
+        let open = check_tcp(probe_socket(false, "lo").unwrap(), Ipv4Addr::LOCALHOST, open_port, Duration::from_millis(500));
         assert_eq!(open.state, PortState::Open);
         assert!(open.error.is_none());
 
-        let closed = check_tcp(Ipv4Addr::LOCALHOST, closed_port, Duration::from_millis(500));
+        let closed = check_tcp(probe_socket(false, "lo").unwrap(), Ipv4Addr::LOCALHOST, closed_port, Duration::from_millis(500));
         assert_eq!(closed.state, PortState::Closed);
         assert!(closed.error.is_none());
     }
@@ -236,14 +295,14 @@ mod tests {
                 let _ = server.send_to(b"ok", from);
             }
         });
-        let open = check_udp(Ipv4Addr::LOCALHOST, open_port, Duration::from_millis(500));
+        let open = check_udp(probe_socket(true, "lo").unwrap().into(), Ipv4Addr::LOCALHOST, open_port, Duration::from_millis(500));
         handle.join().unwrap();
         assert_eq!(open.state, PortState::Open);
 
         let unused = UdpSocket::bind("127.0.0.1:0").unwrap();
         let closed_port = unused.local_addr().unwrap().port();
         drop(unused);
-        let closed = check_udp(Ipv4Addr::LOCALHOST, closed_port, Duration::from_millis(500));
+        let closed = check_udp(probe_socket(true, "lo").unwrap().into(), Ipv4Addr::LOCALHOST, closed_port, Duration::from_millis(500));
         assert!(matches!(closed.state, PortState::Closed | PortState::OpenOrFiltered));
     }
 

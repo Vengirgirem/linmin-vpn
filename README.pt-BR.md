@@ -124,6 +124,12 @@ logs, use `journalctl --user -u linmin-vpn-headless-supervisor.service` e
 `sudo journalctl -u linmin-vpnd.service`.
 No pacote `.deb`, a unidade de usuário se chama `linmin-vpn-supervisor.service`.
 
+Com a configuração padrão, o servidor pode pedir ao roteador mapeamentos de
+portas UDP ao estabelecer conexões com outros dispositivos. Isso também vale
+para perfis de versões anteriores, quando a opção era reservada. Para desativar,
+defina `network.port_mapping` como `false` em `~/.config/linmin-vpn/config.json`
+na conta que usa a VPN e reconecte.
+
 ### Linha de comando
 
 O Linmin VPN também pode ser controlado sem janela ou por scripts:
@@ -141,6 +147,7 @@ linmin-vpn connect NAME   # Reconecta uma rede da qual você participa
 linmin-vpn disconnect NAME  # Desconecta uma rede sem sair dela
 linmin-vpn leave NAME     # Sai de uma rede
 linmin-vpn block PERSON   # Bloqueia tudo que vem dela, por nome ou endereço (unblock desfaz)
+linmin-vpn port PERSON PORT [--udp]  # Testa a porta TCP de um membro, ou UDP com --udp
 linmin-vpn check          # Descobre o que impede os jogos de conectar
 linmin-vpn tune           # Corrige o que dá e testa de novo
 linmin-vpn report         # Relatório para informar bugs, sem nomes nem endereços
@@ -158,6 +165,11 @@ quando disponíveis e fica vazio no backend nativo.
 
 `create` e `join` também leem a senha pela entrada padrão, para scripts. Ela nunca é
 um argumento, porque qualquer usuário do computador consegue vê-los.
+
+Passe o nome ou o endereço VPN do outro dispositivo para `port`. Por exemplo,
+`linmin-vpn port 26.1.2.3 25565` testa uma porta TCP. O teste usa a interface
+`radminvpn0` e recusa rotas que levariam o teste para fora da VPN. Uma porta UDP
+pode estar aberta mesmo que o serviço não responda ao teste.
 
 A opção `network.port_mapping` permite que o Linmin solicite ao roteador local
 um mapeamento de porta UDP via NAT-PMP ou UPnP IGD. Use `false` para desativar essas solicitações.

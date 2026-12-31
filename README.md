@@ -125,6 +125,12 @@ reboot, run `linmin-vpn up` to reconnect. For service logs use
 `sudo journalctl -u linmin-vpnd.service`. The `.deb` calls the user unit
 `linmin-vpn-supervisor.service`.
 
+Server profiles with the default settings can request UDP port mappings from
+their router during peer connection setup. This also applies to profiles from
+older versions where the setting was reserved. To opt out, set
+`network.port_mapping` to `false` in `~/.config/linmin-vpn/config.json` under the
+VPN account, then reconnect.
+
 ### Command-Line Interface
 
 Linmin VPN can also be controlled headlessly or through scripts:
@@ -142,6 +148,7 @@ linmin-vpn connect NAME   # Reconnect a joined network
 linmin-vpn disconnect NAME  # Disconnect one network and keep its membership
 linmin-vpn leave NAME     # Leave a network
 linmin-vpn block PERSON   # Let nothing of theirs in, by name or address (unblock undoes it)
+linmin-vpn port PERSON PORT [--udp]  # Test a peer's TCP port, or UDP with --udp
 linmin-vpn check          # Find out what keeps games from connecting
 linmin-vpn tune           # Fix what can be fixed, and check again
 linmin-vpn report         # Print a report for bug reports, without names or addresses
@@ -159,6 +166,11 @@ empty on the native backend.
 
 `create` and `join` also read the password from standard input, for scripts. It is never
 an argument, since every user of the machine can see those.
+
+Use a peer's name or VPN address with `port`. For example,
+`linmin-vpn port 26.1.2.3 25565` tests a TCP listener. The port check uses
+`radminvpn0` and refuses routes that would send the probe outside the VPN.
+A UDP port can be open even when the service sends no reply to the probe.
 
 The `network.port_mapping` setting allows Linmin to request a UDP port mapping
 from the local router via NAT-PMP or UPnP IGD. Set it to `false` to disable those requests.

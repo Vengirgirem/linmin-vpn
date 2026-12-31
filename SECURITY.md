@@ -49,6 +49,7 @@ account that starts the VPN.
 |---|---|---|
 | Famatech's servers | while the VPN is on | what Radmin VPN sends on Windows too |
 | Members of your networks | while the VPN is on | VPN traffic; your public address, if connected directly |
+| Local router | during direct UDP connection setup on a private IPv4 route, when `network.port_mapping` is enabled | NAT-PMP or UPnP discovery and a mapping request for the VPN's UDP socket |
 | `github.com` | on start and updates | version check, downloads |
 | `stun.cloudflare.com`, `stun.l.google.com` | only when you run the connection check | an empty STUN request |
 
